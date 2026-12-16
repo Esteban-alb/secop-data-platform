@@ -65,7 +65,9 @@ que fallan el criterio 2. Descartados.
   cambiar. Hipótesis **no verificada**: el portal solo la llena cuando el
   contrato se modifica o se cierra.
 * *Criterio 3, granularidad.* Falla. Ninguna fila tiene una hora distinta de
-  00:00, así que la columna solo guarda la fecha.
+  00:00, así que la columna solo guarda la fecha. **Vigente solo para
+  octubre:** el 2026-12-16 la columna ya guardaba hora con milisegundos (ver
+  "Actualización 2026-12-16").
 * *Criterio 4, coherencia.* Se cumple casi siempre: solo 6 de 3.477.546 filas
   comparables tienen la actualización antes de la firma.
 * *Criterio 2.* **Sin verificar.** Comprobarlo requiere comparar dos
@@ -232,7 +234,9 @@ aparecería dos veces en la dimensión.
 
 | Pendiente | Cómo se verifica |
 |---|---|
-| ¿`ultima_actualizacion` cambia cuando cambia el contrato? | Comparar dos descargas de días distintos |
+| ¿`ultima_actualizacion` cambia solo cuando cambia el contrato? | Comparar dos descargas de días distintos |
+| ¿Cuántos valores no nulos tiene hoy `ultima_actualizacion`? | Repetir el conteo de la sección 2 cuando el portal acepte consultas pesadas |
+| ¿En qué zona horaria está la hora que ahora trae `ultima_actualizacion`? | Comparar con fechas de modificación visibles en el portal de SECOP II |
 | ¿`id_contrato` es estable entre cargas? | Comparar dos descargas de días distintos |
 | ¿`:id` cambia en cada recarga del portal? (afecta la reproducibilidad de la muestra) | Comparar los `:id` de un mismo `id_contrato` en dos días |
 | ¿Los NIT de 10 dígitos son NIT de 9 más el dígito de verificación? | Calcular el dígito de verificación módulo 11 y comparar |
@@ -251,3 +255,52 @@ aparecería dos veces en la dimensión.
   omitidos y anidados, el formato de bronze tiene que preservar el dato tal
   como llegó, y el de silver tiene que fijar los tipos. ¿Es el mismo formato
   para ambas capas?
+
+## Actualización 2026-12-16
+
+Dos meses después del perfilado se volvió a consultar la fuente. Los
+metadatos indicaban como última actualización de filas el 2026-12-16 a las
+05:52 UTC. Las secciones anteriores se conservan sin cambios porque describen
+el dataset de octubre; esta sección registra lo que cambió.
+
+**Lo que se mantiene.** El dataset sigue teniendo 95 columnas y `id_contrato`
+sigue existiendo: ningún nombre de columna cambió.
+
+**Lo que cambió: `ultima_actualizacion` ahora guarda la hora.** El valor crudo
+de `CO1.PCCNTR.2510958`, tal como lo envía la API, es
+`"2023-11-09T00:36:16.038"`: fecha, hora y milisegundos. La misma consulta
+que en octubre contó 0 filas con hora distinta de 00:00 cuenta hoy
+**3.742.983**. Esa cifra supera el total de valores no nulos de octubre
+(3.477.546), y el ejemplo es un valor de 2023. Esto indica que el portal
+reescribió la columna completa, incluidos los valores históricos, y no solo
+los contratos nuevos.
+
+**Implicación para la marca de agua.**
+
+| Criterio | Octubre | 2026-12-16 |
+|---|---|---|
+| 1. Completa | Falla (41,7 % nula) | Sin medir; hay al menos 265.000 valores no nulos más |
+| 2. Cambia solo cuando la fila cambia | Sin verificar | Sin verificar |
+| 3. Granularidad suficiente | Falla (solo fecha) | Se cumple (hasta milisegundos) |
+| 4. Coherente | Se cumple casi siempre | Sin volver a medir |
+
+La conclusión de octubre ("ninguna candidata cumple los cuatro criterios")
+sigue en pie, pero por menos motivos. El ADR de incrementalidad tiene que
+partir de este estado, no del de octubre.
+
+**Implicaciones para el pipeline.**
+
+* **La fuente cambia sin avisar.** El portal cambió el contenido de una
+  columna sin cambiar su nombre ni su tipo. Una validación que solo compare
+  el esquema (nombres y tipos de columnas) no lo habría detectado. La capa de
+  calidad necesita además reglas sobre el contenido, por ejemplo la
+  granularidad de las fechas o el porcentaje de nulos por columna, con
+  alertas cuando cambian de golpe.
+* **El portal falla con consultas pesadas.** Ese día, `count(*)` sobre el
+  dataset completo falló dos veces (un error 503 y un error interno), mientras
+  que las consultas de una fila y los metadatos respondían sin problema. La
+  ingesta necesita tiempos máximos explícitos y reintentos, y conviene evitar
+  depender de agregaciones grandes en el servidor.
+* **Sin `$order`, el resultado no es determinista.** Dos consultas idénticas
+  con `$limit=1`, hechas con minutos de diferencia, devolvieron filas
+  distintas. Toda paginación tiene que fijar un orden explícito.
